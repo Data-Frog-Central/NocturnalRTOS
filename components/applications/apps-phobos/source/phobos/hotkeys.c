@@ -9,25 +9,107 @@
 #include <file/config_file.h>
 #include <helix/nocturnal_paths.h>
 #include <helix/helix_logging.h>
+#include <helix/helix_images.h>
+#include <helix/helix_saves.h>
 #include <nocturnal_joypad.h>
 
+#include "../drivers/sf2000_gfx.h"
 #include "hotkeys.h"
+#include "overlays.h"
 #include "phobos.h"
 
-static uint16_t hotkey_exit_mask = ((1U << RETRO_DEVICE_ID_JOYPAD_SELECT) | (1U << RETRO_DEVICE_ID_JOYPAD_START));
+static uint16_t hotkey_exit_mask            = ((1U << RETRO_DEVICE_ID_JOYPAD_SELECT) | (1U << RETRO_DEVICE_ID_JOYPAD_START));
+static uint16_t hotkey_shutdown_mask        = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_SELECT));
+static uint16_t hotkey_screenshot_mask      = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_START));
+static uint16_t hotkey_save_state_mask      = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_X));
+static uint16_t hotkey_load_state_mask      = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_Y));
+static uint16_t hotkey_increase_state_mask  = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_RIGHT));
+static uint16_t hotkey_decrease_state_mask  = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_LEFT));
+static uint16_t hotkey_increase_bright_mask = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_UP));
+static uint16_t hotkey_decrease_bright_mask = ((1U << RETRO_DEVICE_ID_JOYPAD_L) | (1U << RETRO_DEVICE_ID_JOYPAD_R) | (1U << RETRO_DEVICE_ID_JOYPAD_DOWN));
 
-static bool hotkey_exit(void) {
+static uint16_t screenshot_counter = 0;
+
+static void hotkey_exit(void) {
 	if (sysinfo.library_name && strcmp(sysinfo.library_name, "FrogUI") == 0) safe_shutdown_flag = true;
 	else {
 		snprintf(core_path, sizeof(core_path), "FrogUI");
     	snprintf(rom_path, sizeof(rom_path), "/media/mmcblk0p2/ROMS/menu/p");
 		close_emulator();
 	}
-	return false; // Needed because a bool is expected
+}
+
+static void hotkey_shutdown(void) {
+    safe_shutdown_flag = true;
+}
+
+static void hotkey_screenshot(void) {
+    if (!osd_ready(1000)) return;
+    bool ret = false;
+    char filename[MAXPATH];
+    sprintf(filename, "%s/%s_screenshot_%d.bmp", SCREENSHOTS_DIRECTORY, rom_filename, screenshot_counter);
+    ret = save_bmp_image(filename, screenshot_buf.frame, screenshot_buf.width, screenshot_buf.height, screenshot_buf.pitch, screenshot_buf.rgb32);
+    if (!ret) goto fail;
+    set_osd_message(1000, "Screenshot Saved", save_info.slot);
+    screenshot_counter++;
+    return;
+    fail:
+        set_osd_message(1000, "Screenshot Failed", save_info.slot);
+        return;
+}
+
+static void hotkey_save_state(void) {
+    if (!osd_ready(1000)) return;
+    helix_state_save(save_info);
+    set_osd_message(1000, "Save: %d", save_info.slot);
+}
+
+static void hotkey_load_state(void) {
+    if (!osd_ready(1000)) return;
+    helix_state_load(save_info, dont_overwrite_saveram);
+    set_osd_message(1000, "Load: %d", save_info.slot);
+}
+
+static void hotkey_increase_state(void) {
+    if (!osd_ready(100)) return;
+    if (save_info.slot < 10) save_info.slot += 1;
+    else save_info.slot = 0;
+    set_osd_message(1000, "Slot: %d", save_info.slot);
+}
+
+static void hotkey_decrease_state(void) {
+    if (!osd_ready(100)) return;
+    if (save_info.slot > 0) save_info.slot -= 1;
+    else save_info.slot = 10;
+    set_osd_message(1000, "Slot: %d", save_info.slot);
+}
+
+static void hotkey_increase_bright(void) {
+    if (!osd_ready(100)) return;
+    if (brightness_percentage < 100) brightness_percentage += 1;
+    else brightness_percentage = 0;
+    set_backlight_brightness(brightness_percentage);
+    set_osd_message(1000, "Bright: %d", brightness_percentage);
+}
+
+static void hotkey_decrease_bright(void) {
+    if (!osd_ready(100)) return;
+    if (brightness_percentage > 0) brightness_percentage -= 1;
+    else brightness_percentage = 100;
+    set_backlight_brightness(brightness_percentage);
+    set_osd_message(1000, "Bright: %d", brightness_percentage);
 }
 
 static const hotkey_entry_t hotkeys[] = {
-    { &hotkey_exit_mask, hotkey_exit },
+    { &hotkey_exit_mask,            hotkey_exit },
+    { &hotkey_shutdown_mask,        hotkey_shutdown },
+    { &hotkey_screenshot_mask,      hotkey_screenshot },
+    { &hotkey_save_state_mask,      hotkey_save_state },
+    { &hotkey_load_state_mask,      hotkey_load_state },
+    { &hotkey_increase_state_mask,  hotkey_increase_state },
+    { &hotkey_decrease_state_mask,  hotkey_decrease_state },
+    { &hotkey_increase_bright_mask, hotkey_increase_bright },
+    { &hotkey_decrease_bright_mask, hotkey_decrease_bright },
 };
 
 void frontend_check_hotkeys(void) {
@@ -37,8 +119,7 @@ void frontend_check_hotkeys(void) {
 		const uint16_t *mask_ptr = hotkeys[i].mask;
 		if (mask_ptr != NULL && *mask_ptr != IGNORE_BTN && hotkeys[i].action != NULL && state == *mask_ptr) {
 			joypad_btn_state = 0;
-            bool ret = hotkeys[i].action();
-            //if (ret) show_osd_message(osd_message); //TODO: ADD OSD
+            hotkeys[i].action();
 			break;
         }
     }
@@ -108,5 +189,13 @@ static void set_hotkeys_helper(config_file_t *config_file, const char* name, uin
 }
 
 void set_hotkeys(config_file_t *config_file) {
-	set_hotkeys_helper(config_file, "phobos_hotkey_exit", &hotkey_exit_mask);
+	set_hotkeys_helper(config_file, "phobos_hotkey_exit",               &hotkey_exit_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_shutdown",           &hotkey_shutdown_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_screenshot",         &hotkey_screenshot_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_save_state",         &hotkey_save_state_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_load_state",         &hotkey_load_state_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_increase_state",     &hotkey_increase_state_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_decrease_state",     &hotkey_decrease_state_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_increase_bright",    &hotkey_increase_bright_mask);
+    set_hotkeys_helper(config_file, "phobos_hotkey_decrease_bright",    &hotkey_decrease_bright_mask);
 }

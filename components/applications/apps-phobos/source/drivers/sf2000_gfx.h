@@ -19,18 +19,18 @@ typedef enum {
 extern ScalingMode global_scaling_mode;
 extern RotationMode global_rotation_mode;
 
+extern FrameInfo screenshot_buf;
+extern size_t screenshot_buf_size;
+
 extern bool gfx_custom_x_enabled;
 extern bool gfx_custom_y_enabled;
 extern int gfx_custom_x;
 extern int gfx_custom_y;
 
-extern bool show_fps_counter;
-extern char current_fps_str[16];
-
 void frontend_video_init(void);
 void frontend_video_deinit(void);
 void frontend_video_cb(const void *data, unsigned width, unsigned height, size_t pitch);
-void blit_to_screen(const void *frame, unsigned width, unsigned height, unsigned pitch, bool rgb32, ScalingMode scale_mode);
+void blit_to_screen(const void *frame, unsigned width, unsigned height, unsigned pitch, bool rgb32, ScalingMode scale_mode, bool show_osd);
 void hcge_accel_blit(FrameInfo src_info, FrameInfo dst_info, RotationMode rotation);
 void hcge_accel_stretch_blit(FrameInfo src_info, FrameInfo dst_info);
 void hcge_fb_fill_rect(FrameInfo fill_frame, uint32_t color);

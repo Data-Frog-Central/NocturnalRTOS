@@ -33,6 +33,7 @@
 
 #include "drivers/sf2000_gfx.h"
 #include "phobos/phobos.h"
+#include "phobos/file_functions.h"
 #include "phobos/loading_screen.h"
 
 #define SYSIO_BASE       ((volatile unsigned char *)&SYSIO0)
@@ -47,28 +48,42 @@
 
 extern void frontend_config_load(void);
 
-int apply_backlight_brightness(int pwm_level, int pwm_frequency, int polarity) {
-    if (pwm_level < 0) pwm_level = 0;
-    if (pwm_level > 100) pwm_level = 100;
+static int backlight_pwm_fd = -1;
+uint8_t brightness_percentage = 100;
 
-    int fd = open("/dev/pwm2", O_RDWR);
-    if (fd < 0) {
+bool backlight_init(uint8_t pwm_level) {
+    if (backlight_pwm_fd >= 0) return set_backlight_brightness(pwm_level);
+    backlight_pwm_fd = open("/dev/pwm2", O_RDWR);
+    if (backlight_pwm_fd < 0) {
         frontend_log_cb(RETRO_LOG_ERROR, "FRONTEND" ,"Failed to open PWM device /dev/pwm2\n");
-        return -1;
+        return false;
     }
+    if (!set_backlight_brightness(pwm_level)) {
+        close(backlight_pwm_fd);
+        backlight_pwm_fd = -1;
+        return false;
+    }
+    return true;
+}
+
+bool set_backlight_brightness(uint8_t pwm_level) {
+    if (backlight_pwm_fd < 0) return false;
+    if (pwm_level > 100u) pwm_level = 100u;
+
+    const uint16_t pwm_frequency = 10000u;
+    const uint8_t polarity = 1u;
 
     // Set PWM characteristics and start the PWM signal
     struct pwm_info_s info = { 0 };
     info.period_ns = 1000000000u / pwm_frequency; // Set the PWM period in nanoseconds based on the given frequency
-    info.duty_ns = (info.period_ns * (uint32_t)pwm_level) / 100u;  // Calculate duty cycle based on the level
+    info.duty_ns = (info.period_ns * (uint32_t)pwm_level) / 100u; // Calculate duty cycle based on the level
     info.polarity = polarity;
 
-    int ret_set = ioctl(fd, PWMIOC_SETCHARACTERISTICS, &info);
-    int ret_start = ioctl(fd, PWMIOC_START, 0);
-    close(fd);
-
-    if (ret_set == 0 && ret_start == 0) return 0;        
-    else return -1;
+    int ret_set = ioctl(backlight_pwm_fd, PWMIOC_SETCHARACTERISTICS, &info);
+    if (ret_set != 0) frontend_log_cb(RETRO_LOG_ERROR, "FRONTEND", "Failed to set PWM characteristics\n");
+    int ret_start = (ret_set == 0) ? ioctl(backlight_pwm_fd, PWMIOC_START, 0) : -1;
+    if (ret_start != 0) frontend_log_cb(RETRO_LOG_ERROR, "FRONTEND", "Failed to start PWM\n");
+    return (ret_set == 0 && ret_start == 0);       
 }
 
 uint32_t get_time_ms(void) {
@@ -158,17 +173,23 @@ static void main_sf2000(void *pvParameters) {
     frontend_config_load();
     frontend_video_init();
 
+    create_dir(SAVE_DIRECTORY);
+    create_dir(SAVESTATE_DIRECTORY);
+    create_dir(SCREENSHOTS_DIRECTORY);
+
     xSemaphoreTake(xLoadingInitSemaphore, portMAX_DELAY);
 
     while (1) { // TODO: Guard this to FrogUI only, lua frontend will handle this itself
         check_nb_registers(false);
-        if (!run_emulator(rom_path, core_path, 0)) safe_shutdown_flag = true;
+        if (!run_emulator(rom_path, core_path, 0, auto_savestate)) safe_shutdown_flag = true;
         sync_xlog();
         if (safe_shutdown_flag) break;
     }
 
     fake_rtc_deinit();
     close_xlog();
+    close(backlight_pwm_fd);
+    backlight_pwm_fd = -1;
     if (fileuart) module_exit("fileuart");
     // Unmount the sd card to stop corruption
     if (umount(SDCARD_DIRECTORY) < 0) show_loading_screen(true, false, loading_txt_color, loading_bg_color, "Failed to unmount SD card cleanly.\nTurn off the console now.");

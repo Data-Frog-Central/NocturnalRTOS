@@ -25,7 +25,7 @@
 #include <helix/nocturnal_paths.h>
 
 #include "sf2000_gfx.h"
-#include "../phobos/phobos.h"
+#include "../phobos/overlays.h"
 
 #define SCREEN_WIDTH  320
 #define SCREEN_HEIGHT 240
@@ -47,16 +47,53 @@ extern bool enable_xrgb8888_support;
 ScalingMode global_scaling_mode = SCALE_STRETCH;
 RotationMode global_rotation_mode;
 
-bool show_fps_counter = false;
-char current_fps_str[16] = "";
-
 bool gfx_custom_x_enabled = false;
 bool gfx_custom_y_enabled = false;
 int gfx_custom_x = 0;
 int gfx_custom_y = 0;
 
 bool must_rotate_fb = false;
-uint16_t *rotate_framebuffer = NULL;
+
+static FrameInfo scaled_buf = {0};
+static size_t scaled_buf_size = 0;
+FrameInfo screenshot_buf = {0};
+size_t screenshot_buf_size = 0;
+
+static bool ensure_framebuffer(FrameInfo *buf, unsigned width, unsigned height, unsigned pitch, bool rgb32, size_t *capacity) {
+    if (!buf || !capacity || width == 0 || height == 0 || pitch == 0) return false;
+    size_t needed = pitch * (size_t)height;
+
+    if (!buf->frame || *capacity < needed) {
+        free((void *)buf->frame); // TODO: should fix this in argent-cores
+        buf->frame = malloc(needed);
+        if (!buf->frame) {
+            *capacity = 0;
+            frontend_log_cb(RETRO_LOG_ERROR, "DISPLAY_DRIVER", "Staging buffer allocation failed (%d bytes)\n", needed);
+            return false;
+        }
+        *capacity = needed;
+    }
+
+    buf->full_width = width;
+    buf->full_height = height;
+    buf->width = width;
+    buf->height = height;
+    buf->pitch = pitch;
+    buf->x = 0;
+    buf->y = 0;
+    buf->rgb32 = rgb32;
+    return true;
+}
+
+static void free_extra_buffers(void) {
+    if (scaled_buf.frame) free((void *)scaled_buf.frame); // TODO: should fix this in argent-cores
+    scaled_buf = (FrameInfo){0};
+    scaled_buf_size = 0;
+
+    if (screenshot_buf.frame) free((void *)screenshot_buf.frame); // TODO: should fix this in argent-cores
+    screenshot_buf = (FrameInfo){0};
+    screenshot_buf_size = 0;
+}
 
 static int init_fb_device(void) {
 	u32 landscape_screen = 1;
@@ -132,10 +169,7 @@ static void deinit_fb_device(void) {
         sf2000_ctx.fbdev = -1;
     }
 
-    if (rotate_framebuffer) {
-        free(rotate_framebuffer);
-        rotate_framebuffer = NULL;
-    }
+    free_extra_buffers();
 }
 
 void hcge_accel_blit(FrameInfo src_info, FrameInfo dst_info, RotationMode rotation) {
@@ -306,7 +340,7 @@ void draw_border(const char *core_path) {
         return;
     }
 
-    blit_to_screen((const void*)rgb565_buffer, width, height, pitch, false, SCALE_STRETCH);
+    blit_to_screen((const void*)rgb565_buffer, width, height, pitch, false, SCALE_STRETCH, false);
     free(rgb565_buffer);
 }
 
@@ -361,83 +395,64 @@ void calculate_scale(FrameInfo *src_info, FrameInfo *dst_info, ScalingMode mode)
     dst_info->y = (!gfx_custom_y_enabled) ? (int)((dst_info->full_height - dst_info->height) / 2) : gfx_custom_y;
 }
 
-void blit_to_screen(const void *frame, unsigned width, unsigned height, unsigned pitch, bool rgb32, ScalingMode scale_mode) {
-    if (!frame) return;
-    
-    static FrameInfo src_info;
-    static FrameInfo dst_info;
-    static ScalingMode last_mode = (ScalingMode)-1;
-    static size_t current_allocated_size = 0;
+void blit_to_screen(const void *frame, unsigned width, unsigned height, unsigned pitch, bool rgb32, ScalingMode scale_mode, bool show_osd) {
+    if (show_osd) update_fps_counter(frame != NULL);
+    if (!frame || width == 0 || height == 0 || pitch == 0 || !sf2000_ctx.fb_base) return;
 
-    uint32_t tmp_rot_width = 0;
-    uint32_t tmp_rot_height = 0;
-    uint32_t tmp_rot_pitch = 0;
-    
-    if ((!must_rotate_fb && (width == sf2000_ctx.var.xres && height == sf2000_ctx.var.yres)) || (must_rotate_fb && (width == sf2000_ctx.var.yres && height == sf2000_ctx.var.xres))) {
-        src_info = (FrameInfo){ frame, width, height, width, height, pitch, 0, 0, rgb32 };
-        dst_info = (FrameInfo){ sf2000_ctx.fb_base, sf2000_ctx.var.xres, sf2000_ctx.var.yres, sf2000_ctx.var.xres, sf2000_ctx.var.yres, sf2000_ctx.line_width, 0, 0, false };
-        if (must_rotate_fb) hcge_accel_blit(src_info, dst_info, ROTATE_270);
-        else hcge_accel_blit(src_info, dst_info, ROTATE_0);
+    unsigned fb_w = sf2000_ctx.var.xres;
+    unsigned fb_h = sf2000_ctx.var.yres;
+    size_t fb_pitch = sf2000_ctx.line_width;
+    bool fb_rgb32 = false;
+    RotationMode final_rot = ROTATE_0;
+    if (must_rotate_fb) final_rot = ROTATE_270;
+
+    // Fast path: 1:1 native resolution, no scaling, OSD, or FPS
+    if (!show_osd && (width == fb_w && height == fb_h)) {
+        FrameInfo src_info = { frame, width, height, width, height, pitch, 0, 0, rgb32 };
+        FrameInfo dst_info = { sf2000_ctx.fb_base, fb_w, fb_h, fb_w, fb_h, fb_pitch, 0, 0, fb_rgb32 };
+        hcge_accel_blit(src_info, dst_info, final_rot);
         return;
     }
 
+    // Logical canvas before final rotation (swap w/h if rotated at the end)
+    unsigned canvas_w = must_rotate_fb ? fb_h : fb_w;
+    unsigned canvas_h = must_rotate_fb ? fb_w : fb_h;
+
+    FrameInfo scale_src = { frame, width, height, width, height, pitch, 0, 0, rgb32 };
+    FrameInfo scale_dst = { NULL, canvas_w, canvas_h, canvas_w, canvas_h, 0, 0, 0, rgb32 };
+    calculate_scale(&scale_src, &scale_dst, scale_mode);
+    // TODO: handle this on demand ?
+    if (ensure_framebuffer(&screenshot_buf, width, height, pitch, rgb32, &screenshot_buf_size)) hcge_accel_blit(scale_src, screenshot_buf, ROTATE_0);
+
+    unsigned sw = (scale_dst.width > 0) ? (unsigned)scale_dst.width : 1;
+    unsigned sh = (scale_dst.height > 0) ? (unsigned)scale_dst.height : 1;
+    size_t src_px_bytes = rgb32 ? sizeof(uint32_t) : sizeof(uint16_t);
+    size_t s_pitch = (size_t)sw * src_px_bytes;
+
+    if (!ensure_framebuffer(&scaled_buf, sw, sh, s_pitch, rgb32, &scaled_buf_size)) return;
+
+    FrameInfo stage_src = { frame, width, height, width, height, pitch, 0, 0, rgb32 };
+    FrameInfo stage_dst = { scaled_buf.frame, sw, sh, sw, sh, scaled_buf.pitch, 0, 0, rgb32 };
+    hcge_accel_stretch_blit(stage_src, stage_dst);
+    if (show_osd) display_osd_message(stage_dst.frame, stage_dst.width, stage_dst.height, stage_dst.pitch, stage_dst.rgb32); 
+
+    FrameInfo out_src = { scaled_buf.frame, sw, sh, sw, sh, scaled_buf.pitch, 0, 0, rgb32 };
+    FrameInfo out_dst = { sf2000_ctx.fb_base, fb_w, fb_h, sw, sh, (unsigned)fb_pitch, scale_dst.x, scale_dst.y, fb_rgb32 };
+
     if (must_rotate_fb) {
-        tmp_rot_width = height;
-        tmp_rot_height = width;
-        tmp_rot_pitch = tmp_rot_width * (rgb32 ? sizeof(uint32_t) : sizeof(uint16_t));
-        size_t required_size = tmp_rot_pitch * tmp_rot_height;
+        // After 270-degree rotation, (sw x sh) becomes (sh x sw) on the framebuffer
+        out_dst.width = sh;
+        out_dst.height = sw;
 
-        if (!rotate_framebuffer || current_allocated_size < required_size) {
-            if (rotate_framebuffer) free(rotate_framebuffer);
-            rotate_framebuffer = malloc(required_size);
-            current_allocated_size = required_size;
-        }
-
-        FrameInfo rot_src = (FrameInfo){ frame, width, height, width, height, pitch, 0, 0, rgb32 };
-        FrameInfo rot_dst = (FrameInfo){ rotate_framebuffer, tmp_rot_width, tmp_rot_height, tmp_rot_width, tmp_rot_height, tmp_rot_pitch, 0, 0, rgb32 };
-        hcge_accel_blit(rot_src, rot_dst, ROTATE_270);
-    } else {
-        tmp_rot_width = width;
-        tmp_rot_height = height;
-        tmp_rot_pitch = pitch;
+        // Map top-left (scale_dst.x, scale_dst.y) on (canvas_w x canvas_h) into 270-rotated coords
+        out_dst.x = scale_dst.y;
+        out_dst.y = (int)canvas_w - (scale_dst.x + (int)sw);        
     }
-
-    if (tmp_rot_width != src_info.full_width || tmp_rot_height != src_info.full_height || tmp_rot_pitch != src_info.pitch || rgb32 != src_info.rgb32|| scale_mode != last_mode) {
-        if (must_rotate_fb) src_info = (FrameInfo){ rotate_framebuffer, tmp_rot_width, tmp_rot_height, tmp_rot_width, tmp_rot_height, tmp_rot_pitch, 0, 0, rgb32 };
-        else src_info = (FrameInfo){ frame, width, height, width, height, pitch, 0, 0, rgb32 };
-        dst_info = (FrameInfo){ sf2000_ctx.fb_base, sf2000_ctx.var.xres, sf2000_ctx.var.yres, sf2000_ctx.var.xres, sf2000_ctx.var.yres, sf2000_ctx.line_width, 0, 0, false };
-        last_mode = scale_mode;
-        calculate_scale(&src_info, &dst_info, scale_mode);
-    } else {
-        if (must_rotate_fb) src_info.frame = rotate_framebuffer;
-        else src_info.frame = frame;
-        dst_info.frame = sf2000_ctx.fb_base;
-    }
-
-    hcge_accel_stretch_blit(src_info, dst_info);
+    hcge_accel_blit(out_src, out_dst, final_rot);
 }
 
 void frontend_video_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
-    if (show_fps_counter) {
-        static TickType_t prev_ticks = 0;
-	    static int count_all = 0;
-	    static int count_not_skipped = 0;
-
-        TickType_t curr_ticks = xTaskGetTickCount();
-        ++ count_all;
-        if (data) ++count_not_skipped;
-
-        if (curr_ticks - prev_ticks >= configTICK_RATE_HZ) {
-            snprintf(current_fps_str, sizeof(current_fps_str), "%2d/%2d", count_not_skipped, count_all);
-
-            prev_ticks = curr_ticks;
-            count_all = 0;
-            count_not_skipped = 0;
-        }
-    }
-    if (!data) return;
-    if (show_fps_counter) update_fps_counter(data, width, height, pitch, enable_xrgb8888_support);
-    blit_to_screen(data, width, height, pitch, enable_xrgb8888_support, global_scaling_mode);
+    blit_to_screen(data, width, height, pitch, enable_xrgb8888_support, global_scaling_mode, true); // TODO: Make showing osd a setting?
 }
 
 void frontend_video_init(void) {

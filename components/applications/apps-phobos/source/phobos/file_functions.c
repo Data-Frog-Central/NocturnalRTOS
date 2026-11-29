@@ -21,6 +21,7 @@
 #include "../drivers/sf2000_gfx.h"
 #include "file_functions.h"
 #include "hotkeys.h"
+#include "overlays.h"
 #include "phobos.h"
 
 static config_file_t *frontend_config = NULL;
@@ -242,10 +243,16 @@ void frontend_load_settings(config_file_t *config_file, bool first_run) {
 		    else if (strcasecmp(e->value, "DISABLED") == 0)
 			    set_min_log_level(4);
 	    }
+
+        unsigned tmp = 0;
+        if (config_get_uint(config_file, "phobos_brightness_percentage", &tmp)) {
+            if (tmp > 100u) tmp = 100u;
+            brightness_percentage = (uint8_t)tmp;
+        }
+        backlight_init(brightness_percentage);
     }
 
 	config_get_bool(config_file, "phobos_mono_audio_enabled", &mono_audio_enabled);
-    config_get_uint(config_file, "phobos_brightness_percentage", &brightness_percentage);
     config_get_bool(config_file, "phobos_gfx_custom_x_enabled", &gfx_custom_x_enabled);
     config_get_bool(config_file, "phobos_gfx_custom_y_enabled", &gfx_custom_y_enabled);
     config_get_int(config_file,  "phobos_gfx_custom_x", &gfx_custom_x);
@@ -319,19 +326,17 @@ void rom_config_load(void) {
     frontend_log_cb(RETRO_LOG_INFO, "FRONTEND" ,"config_load: %s %s\n", config_game_filepath, ret ? "loaded" : "not found");
 }
 
-int create_dir(const char *path) {
+bool create_dir(const char *path) {
     if (access(path, F_OK) != 0) {
-        frontend_log_cb(RETRO_LOG_INFO, "FRONTEND" ,"filepath: creating %s\n", path);
         if (mkdir(path, 0755) != 0) {
             frontend_log_cb(RETRO_LOG_ERROR, "FRONTEND" ,"mkdir failed\n");
-            return -1;
+            return false;
         }
         int fd = open(path, O_RDONLY);
         if (fd >= 0) {
-            if (fsync(fd) != 0)
-                frontend_log_cb(RETRO_LOG_ERROR, "FRONTEND" ,"fsync failed\n");
+            if (fsync(fd) != 0) frontend_log_cb(RETRO_LOG_ERROR, "FRONTEND" ,"fsync failed\n");
             close(fd);
         }
     }
-    return 0;
+    return true;
 }

@@ -1,7 +1,7 @@
 #ifndef HOTKEYS_H__
 #define HOTKEYS_H__
 
-typedef bool (*hotkey_action_t)(void);
+typedef void (*hotkey_action_t)(void);
 
 typedef struct {
     const char *name;

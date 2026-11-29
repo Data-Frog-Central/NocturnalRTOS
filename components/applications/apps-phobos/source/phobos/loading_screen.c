@@ -93,7 +93,7 @@ static void render_loading_anim(loading_context_t *ctx, loading_msg_t msg, unsig
 
 	loading_flush(ctx, msg);
     draw_filled_circle(ctx->loading_fb, ctx->width, ctx->height, 160, 170, radius, msg.text_color);
-    blit_to_screen(ctx->loading_fb, ctx->width, ctx->height, pitch, false, SCALE_STRETCH);
+    blit_to_screen(ctx->loading_fb, ctx->width, ctx->height, pitch, false, SCALE_STRETCH, false);
     vTaskDelay(75);
 }
 
@@ -120,7 +120,7 @@ void render_loading_frame(loading_context_t *ctx, loading_msg_t msg) {
         }
     } else {
         loading_flush(ctx, msg);
-        blit_to_screen(ctx->loading_fb, ctx->width, ctx->height, pitch, false, SCALE_STRETCH);
+        blit_to_screen(ctx->loading_fb, ctx->width, ctx->height, pitch, false, SCALE_STRETCH, false);
         vTaskDelay(75);
     }
 }

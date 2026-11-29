@@ -1,10 +1,22 @@
-#include <stdint.h>
+#include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <string.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include <helix/nocturnal_paths.h>
 
 #include <kernel/drivers/lcd_font.h>
 #include "../drivers/sf2000_gfx.h"
+
+static bool show_osd = false;
+bool show_fps_counter = false; // Treat the fps counter as an extenion of the osd
+static char osd_message[MAXPATH] = "";
+static TickType_t osd_message_start_time = 0;
+static TickType_t osd_message_display_time = 0;
 
 static void draw_char_direct(uint8_t *fb, int x_pos, int y_pos, char c, uint32_t text_color, int pitch, bool rgb32) {
     unsigned bpp = rgb32 ? 4 : 2;
@@ -42,12 +54,54 @@ static void draw_char_direct(uint8_t *fb, int x_pos, int y_pos, char c, uint32_t
     }
 }
 
-// TODO: I should update this to be a full overlay fb that gets blit on top of data instead of modifying data
-void update_fps_counter(const void *data, unsigned width, unsigned height, size_t pitch, bool rgb32) {
-    if (!data) return;
+void update_fps_counter(bool data_present) {
+    if (!show_fps_counter) return;
+    static TickType_t prev_ticks = 0;
+	static int count_all = 0;
+	static int count_not_skipped = 0;
+
+    TickType_t curr_ticks = xTaskGetTickCount();
+    ++ count_all;
+    if (data_present) ++count_not_skipped;
+
+    if (curr_ticks - prev_ticks >= configTICK_RATE_HZ) {
+        if (!show_osd) snprintf(osd_message, sizeof(osd_message), "%2d/%2d", count_not_skipped, count_all);
+
+        prev_ticks = curr_ticks;
+        count_all = 0;
+        count_not_skipped = 0;
+    }
+}
+
+bool osd_ready(uint32_t display_time) {
+    if (show_osd && (xTaskGetTickCount() - osd_message_start_time) < display_time) return false;
+    return true;
+}
+
+void set_osd_message(uint32_t display_time, const char *fmt, ...) {
+	show_osd = true;
+
+    if (fmt) {
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(osd_message, sizeof(osd_message), fmt, args);
+        va_end(args);
+    } else osd_message[0] = '\0';
+
+	osd_message_start_time = xTaskGetTickCount();
+    osd_message_display_time = (TickType_t)display_time;
+}
+
+void update_osd(void) {
+	if (!show_osd) return;
+	if (xTaskGetTickCount() - osd_message_start_time > osd_message_display_time) show_osd = false;
+}
+
+void display_osd_message(const void *data, unsigned width, unsigned height, size_t pitch, bool rgb32) {
+    if (!show_osd && !show_fps_counter) return;
 
     uint8_t *fb_mutable = (uint8_t *)data;
-    int str_len = strlen(current_fps_str);
+    int str_len = strlen(osd_message);
     if (str_len == 0) return;
     
     int start_x = width - (str_len * FONT_WIDTH_STRIDE) - 4;
@@ -71,7 +125,7 @@ void update_fps_counter(const void *data, unsigned width, unsigned height, size_
             fb_mutable, 
             start_x + (i * FONT_WIDTH_STRIDE), 
             start_y, 
-            current_fps_str[i], 
+            osd_message[i], 
             txt_color, 
             pitch,
             rgb32

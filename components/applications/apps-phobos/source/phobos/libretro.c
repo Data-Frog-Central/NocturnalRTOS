@@ -23,6 +23,7 @@
 #include "file_functions.h"
 #include "loading_screen.h"
 #include "hotkeys.h"
+#include "overlays.h"
 #include "phobos.h"
 
 static retro_audio_buffer_status_callback_t audio_buff_status_cb = NULL;
@@ -36,7 +37,6 @@ struct retro_game_info_ext game_info_ext;
 bool core_supports_rom_in_buffer = false;
 bool enable_xrgb8888_support = false;
 bool mono_audio_enabled = true;
-int brightness_percentage = 100;
 
 bool close_emulator_flag = false;
 bool safe_shutdown_flag = false;
@@ -45,7 +45,7 @@ bool dont_overwrite_saveram = false;
 bool per_core_srm = false;
 bool auto_savestate = false;
 
-static SaveInfo save_info;
+SaveInfo save_info;
 
 char rom_path[MAXPATH];
 char core_path[MAXPATH];
@@ -116,11 +116,40 @@ bool frontend_environment_cb(unsigned cmd, void *data) {
 			return true;
 		}
 
-		case RETRO_ENVIRONMENT_SET_MESSAGE:
-		case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
+		case RETRO_ENVIRONMENT_SET_MESSAGE: // TODO: move core osd messages to bottom left
 		{
 			const struct retro_message *msg = (const struct retro_message*)data;
+			if (!msg || !msg->msg) return false;
+			uint32_t duration_ms = (msg->frames * 1000U) / 60U;
+			set_osd_message(pdMS_TO_TICKS(duration_ms), "%s", msg->msg);
 			frontend_log_cb(RETRO_LOG_INFO, "ENVIRON" ,"SET_MESSAGE: %s\n", msg->msg);
+			return true;
+		}
+
+		case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
+		{
+			const struct retro_message_ext *msg = (const struct retro_message_ext *)data;
+    		if (!msg || !msg->msg) return false;
+			switch (msg->target) {
+				case RETRO_MESSAGE_TARGET_LOG:
+					frontend_log_cb(RETRO_LOG_INFO, "ENVIRON" ,"SET_MESSAGE: %s\n", msg->msg);
+					break;
+				case RETRO_MESSAGE_TARGET_ALL:
+					frontend_log_cb(RETRO_LOG_INFO, "ENVIRON" ,"SET_MESSAGE: %s\n", msg->msg);
+					// Fallthrough
+        		case RETRO_MESSAGE_TARGET_OSD:
+					switch (msg->type) { // TODO: other types
+						case RETRO_MESSAGE_TYPE_NOTIFICATION:
+						case RETRO_MESSAGE_TYPE_NOTIFICATION_ALT: // TODO: make visually distinct
+							set_osd_message(pdMS_TO_TICKS(msg->duration), "%s", msg->msg);
+							break;
+						default:
+            				break;
+					}
+					break;
+				default:
+            		break;
+			}
 			return true;
 		}
 
@@ -287,7 +316,7 @@ int16_t frontend_input_state_cb(unsigned port, unsigned device, unsigned index, 
     return !!(state.data[0] & (1 << id));
 }
 
-bool load_game(const char *file_path) {
+bool load_game(const char *file_path, uint8_t load_slot) {
 	bool is_wqw = false;
 	bool is_zip = false;
 	char filename_in_archive[MAXPATH];
@@ -352,7 +381,7 @@ bool load_game(const char *file_path) {
 		snprintf(save_info.savestate_folder, sizeof(save_info.savestate_folder), "%s", SAVESTATE_DIRECTORY);
     	snprintf(save_info.core_name, sizeof(save_info.core_name), "%s", sysinfo.library_name);
 		snprintf(save_info.rom_name, sizeof(save_info.rom_name), "%s", rom_filename);
-		save_info.slot = 0;
+		save_info.slot = load_slot;
 
 		bool ret = retro_load_game(&gameinfo);
 		if (!ret) { 
@@ -367,14 +396,14 @@ static inline int64_t get_time_us(void) {
     return (int64_t)uxPortTimerHrTickGet();
 }
 
-bool run_emulator(const char *game_path, const char *core_path, int load_state) {
+bool run_emulator(const char *game_path, const char *core_path, uint8_t load_slot, bool load_savestate) {
 	extract_path_components(game_path, &dir, &rom_filename, &extension);
 	bool ret = false;
 
 	audio_buff_status_cb = NULL;
 	core_frameskip = NULL;
 
-    frontend_log_cb(RETRO_LOG_DEBUG, "FRONTEND" ,"loading core\n", load_state);
+    frontend_log_cb(RETRO_LOG_DEBUG, "FRONTEND" ,"loading core\n");
 
 	char core_file_path[MAXPATH];
 	snprintf(core_file_path, sizeof(core_file_path), "%s/%s.mars", CORES_DIRECTORY, core_path);
@@ -393,12 +422,14 @@ bool run_emulator(const char *game_path, const char *core_path, int load_state) 
 	frontend_log_cb(RETRO_LOG_INFO, "FRONTEND" ,"Retro Init\n");
 	retro_get_system_info(&sysinfo);
 	snprintf(assets_dir, sizeof(assets_dir), "%s/%s", ASSETS_DIRECTORY, sysinfo.library_name);
-	apply_backlight_brightness(brightness_percentage, 10000, 1);
 	core_config_load();
 	rom_config_load();
 	retro_init();
 
-	frontend_log_cb(RETRO_LOG_INFO, "FRONTEND" ,"%s, (%s%s), %s, %s, %s%s%s, State:%d\n",
+	char state_line[32] = "";
+	if (load_savestate) snprintf(state_line, sizeof(state_line), "State:%03d\n", load_slot);
+
+	frontend_log_cb(RETRO_LOG_INFO, "FRONTEND" ,"%s, (%s%s), %s, %s, %s%s%s, %s\n",
 		sysinfo.library_name ? sysinfo.library_name : "(null)",
     	core_path ? core_path : "null",
 		core_path ? ".mars" : "",
@@ -407,7 +438,7 @@ bool run_emulator(const char *game_path, const char *core_path, int load_state) 
     	rom_filename ? rom_filename : "(null)",
 		extension ? "." : "",
     	extension ? extension : "",
-    	load_state
+    	state_line[0] ? state_line : "No State"
 	);
 	
 	show_loading_screen(
@@ -415,7 +446,7 @@ bool run_emulator(const char *game_path, const char *core_path, int load_state) 
 		true,
     	loading_txt_color,
     	loading_bg_color,
-    	"%s\n(%s%s)\n%s\n%s\n%s%s%s\nState:%d\n",
+    	"%s\n(%s%s)\n%s\n%s\n%s%s%s\n%s\n",
 		sysinfo.library_name ? sysinfo.library_name : "(null)",
 		core_path ? core_path : "null",
 		core_path ? ".mars" : "",
@@ -424,14 +455,14 @@ bool run_emulator(const char *game_path, const char *core_path, int load_state) 
     	rom_filename ? rom_filename : "(null)",
 		extension ? "." : "",
     	extension ? extension : "",
-    	load_state
+    	state_line
 	);
 
-	ret = load_game(game_path);
+	ret = load_game(game_path, load_slot);
 	finish_loading();
 	if (!ret) goto cleanup_retro;
 	helix_load_srm(save_info, per_core_srm);
-	if (auto_savestate) helix_state_load(save_info, dont_overwrite_saveram);
+	if (load_savestate) helix_state_load(save_info, dont_overwrite_saveram);
 
 	retro_get_system_av_info(&av_info);
     audio_init(temp_audio_device, av_info.timing.sample_rate);
@@ -451,6 +482,7 @@ bool run_emulator(const char *game_path, const char *core_path, int load_state) 
 	
 	draw_border(core_path); // Draw the border right before the main loop
     while (1) {
+		update_osd();
 		frontend_check_hotkeys();
         if (close_emulator_flag || safe_shutdown_flag) {
             if (close_emulator_flag) close_emulator_flag = false;
@@ -488,7 +520,7 @@ bool run_emulator(const char *game_path, const char *core_path, int load_state) 
 
 	cleanup:
 		helix_save_srm(save_info, per_core_srm);
-		if (auto_savestate) helix_state_save(save_info);
+		if (load_savestate) helix_state_save(save_info);
     	retro_unload_game();
 		audio_deinit();
 
