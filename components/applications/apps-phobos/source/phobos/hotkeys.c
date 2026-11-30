@@ -60,13 +60,13 @@ static void hotkey_screenshot(void) {
 
 static void hotkey_save_state(void) {
     if (!osd_ready(1000)) return;
-    helix_state_save(save_info);
+    helix_state_save(&save_info, &screenshot_buf);
     set_osd_message(1000, "Save: %d", save_info.slot);
 }
 
 static void hotkey_load_state(void) {
     if (!osd_ready(1000)) return;
-    helix_state_load(save_info, dont_overwrite_saveram);
+    helix_state_load(&save_info, dont_overwrite_saveram);
     set_osd_message(1000, "Load: %d", save_info.slot);
 }
 

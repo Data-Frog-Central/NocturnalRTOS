@@ -461,8 +461,8 @@ bool run_emulator(const char *game_path, const char *core_path, uint8_t load_slo
 	ret = load_game(game_path, load_slot);
 	finish_loading();
 	if (!ret) goto cleanup_retro;
-	helix_load_srm(save_info, per_core_srm);
-	if (load_savestate) helix_state_load(save_info, dont_overwrite_saveram);
+	helix_load_srm(&save_info, per_core_srm);
+	if (load_savestate) helix_state_load(&save_info, dont_overwrite_saveram);
 
 	retro_get_system_av_info(&av_info);
     audio_init(temp_audio_device, av_info.timing.sample_rate);
@@ -519,8 +519,8 @@ bool run_emulator(const char *game_path, const char *core_path, uint8_t load_slo
 	frontend_log_cb(RETRO_LOG_INFO, "FRONTEND" ,"Retro Deinit\n");
 
 	cleanup:
-		helix_save_srm(save_info, per_core_srm);
-		if (load_savestate) helix_state_save(save_info);
+		helix_save_srm(&save_info, per_core_srm);
+		if (load_savestate) helix_state_save(&save_info, &screenshot_buf);
     	retro_unload_game();
 		audio_deinit();
 
