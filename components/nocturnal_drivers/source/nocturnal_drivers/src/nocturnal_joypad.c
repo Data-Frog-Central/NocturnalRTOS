@@ -111,15 +111,14 @@ void joypad_get_buttons(unsigned port, input_bits_t *state) { // TODO: Add playe
 void frontend_input_poll_cb(void) {
     uint16_t new_state = 0;
 
-	if (current_device == DEVICE_GB300) { // TODO: Make this more universal
-		pinmux_configure(key_shifter_clk_pin, PINMUX_L26_GPIO);
-		pinmux_configure(key_shifter_pl1_pin, PINMUX_L27_GPIO);
-		pinmux_configure(key_shifter_pl2_pin, PINMUX_L25_GPIO);
-	}
+	pinmux_configure(key_shifter_clk_pin, PINMUX_FUNCTION_SEL0);
+	pinmux_configure(key_shifter_pl1_pin, PINMUX_FUNCTION_SEL0);
+	pinmux_configure(key_shifter_pl2_pin, PINMUX_FUNCTION_SEL0);
+	if (key_shifter_pl3_pin != PINPAD_INVALID) pinmux_configure(key_shifter_pl3_pin, PINMUX_FUNCTION_SEL0);
 
     // Configure pins
     gpio_configure(key_shifter_clk_pin, GPIO_DIR_OUTPUT);
-	gpio_set_output(key_shifter_clk_pin, (current_device == DEVICE_GB300) ? 0 : 1); // TODO: Make this more universal
+	gpio_set_output(key_shifter_clk_pin, 0);
 
     gpio_configure(key_shifter_pl1_pin, GPIO_DIR_OUTPUT);
     gpio_configure(key_shifter_pl2_pin, GPIO_DIR_OUTPUT);
