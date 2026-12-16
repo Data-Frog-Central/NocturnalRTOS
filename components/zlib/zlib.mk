@@ -1,6 +1,6 @@
 ZLIB_VERSION = 1.2.11
-ZLIB_SOURCE = zlib-$(ZLIB_VERSION).tar.xz
-ZLIB_SITE = http://zlib.net
+ZLIB_SOURCE = zlib-$(ZLIB_VERSION).tar.gz
+ZLIB_SITE = http://zlib.net/fossils
 
 define ZLIB_CONFIGURE_CMDS
      (cd $(@D); rm -rf config.cache; \
